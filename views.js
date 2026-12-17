@@ -1,8 +1,9 @@
 /* ---------- نماهای برنامه (render ها) — از app.js جدا شد؛ رفتار بدون تغییر است ---------- */
-import { todayISO, round2, fmtQty, previousRange, changePercent } from "./core.js";
+import { todayISO, addDaysISO, round2, fmtQty, previousRange, changePercent } from "./core.js";
 import { WITHDRAWAL_CATEGORY, salesSummary, productProfitSummary, debtAging, AGING_BUCKETS } from "./ledger.js";
 import { escapeHtml, fmt, fmt2, getDeviceLabel, ic, recentByTs, startOfMonth, startOfWeek, sum } from './helpers.js';
 import { matchQ, listBar, noMatchHtml, moreBtn, LIST_PAGE } from './listtools.js';
+import { buildFactoryStatement } from "./factory.js";
 
 let App = null;
 export function bindViews(a){ App = a; }
@@ -897,6 +898,7 @@ export const viewMethods = {
     if((this.sub==='expenses' || this.sub==='lowstock') && !this.canSeeBooks() && this.sub==='expenses'){
       return this.renderNoAccess('مصارف');
     }
+    if(this.sub==='factory') return this.canSeeBooks() ? this.renderFactory() : this.renderNoAccess('حساب کارخانه');
     if(this.sub==='expenses') return this.renderExpenses();
     if(this.sub==='reports') return this.renderReports();
     if(this.sub==='products') return this.renderProducts();
@@ -909,6 +911,7 @@ export const viewMethods = {
     ${this.canSeeBooks()||this.canSeeReports()?`<div class="eyebrow"><span>کار روزانه و گزارش</span></div>`:''}
     <div class="more-list">
       ${this.canSeeBooks()?`<button onclick="App.navigate('more','expenses')"><span class="ic">${ic('banknote',17)}</span><span class="lbl">مصارف و برداشت شخصی<span class="sub">ثبت هزینه‌های روزانه</span></span><span class="chev">${ic('chevron-left',17)}</span></button>`:''}
+      ${this.canSeeBooks()?(()=>{ const fb=this.factoryStatement('0000-01-01','9999-12-31').closingBalance; return `<button onclick="App.navigate('more','factory')"><span class="ic">${ic('factory',17)}</span><span class="lbl">حساب کارخانه<span class="sub">${Math.abs(fb)>0.5?(fb>0?'کارخانه به ما بدهکار: ':'ما به کارخانه بدهکاریم: ')+fmt(Math.abs(fb)):'برداشت‌ها، خریدها و مانده'}</span></span><span class="chev">${ic('chevron-left',17)}</span></button>`; })():''}
       ${this.canSeeReports()?`<button onclick="App.navigate('more','reports')"><span class="ic">${ic('bar-chart',17)}</span><span class="lbl">گزارش سود و زیان<span class="sub">روزانه، هفتگی، ماهانه</span></span><span class="chev">${ic('chevron-left',17)}</span></button>`:''}
       <button onclick="App.navigate('more','history')"><span class="ic">${ic('history',17)}</span><span class="lbl">تاریخچهٔ معاملات<span class="sub">همهٔ فروش، خرید و مصرف</span></span><span class="chev">${ic('chevron-left',17)}</span></button>
     </div>
@@ -969,6 +972,146 @@ export const viewMethods = {
     </div>
     <div class="eyebrow"><span>آخرین مصارف و برداشت‌ها</span></div>
     <div class="card">${rows}</div>
+    `;
+  },
+
+  /* ---------- حساب کارخانه ----------
+     داد و گرفت ما با کارخانه در یک صفحه: برداشت‌های نقدی، فروش/افتتاحیهٔ مشتریِ «کارخانه»،
+     خریدها از عمده‌فروشِ «کارخانه»، و دریافت/پرداخت پول — با فیلتر تاریخ و مانده بعد از هر ردیف.
+     فقط نمایش است؛ هیچ داده‌ای را عوض نمی‌کند (منطق در factory.js). */
+  factoryRange(){
+    const today = todayISO();
+    const p = this.factoryPeriod || 'all';
+    let start = '0000-01-01', end = '9999-12-31', label = 'از ابتدا تا امروز';
+    if(p === 'month'){ start = startOfMonth(today); end = today; label = 'این ماه'; }
+    else if(p === 'last30'){ start = addDaysISO(today, -29); end = today; label = '۳۰ روز اخیر'; }
+    else if(p === 'custom'){
+      start = this.factoryStart || startOfMonth(today); end = this.factoryEnd || today;
+      if(start > end){ const t = start; start = end; end = t; }
+      label = 'بازهٔ دلخواه';
+    }
+    return { start, end, label, period:p };
+  },
+  factoryStatement(start, end){
+    return this._memo('factory', [start, end], () => buildFactoryStatement({ state:this.state, from:start, to:end, usdRate:this.usdRate() }));
+  },
+  renderFactory(){
+    const today = todayISO();
+    const { start, end, label, period } = this.factoryRange();
+    const S = this.factoryStatement(start, end);
+    const t = S.totals;
+    const cur = this.state.settings.currency || 'افغانی';
+    const dir = b => b > 0.5 ? 'کارخانه به ما بدهکار است' : (b < -0.5 ? 'ما به کارخانه بدهکاریم' : 'تسویه');
+    const badgeCls = b => b > 0.5 ? 'red' : (b < -0.5 ? 'gold' : 'green');
+    const tile = (lbl, val, col) => `<div class="u-text-align-center"><div class="field-note">${lbl}</div><div class="num u-font-weight-800" style="${col?'color:'+col:''}">${val}</div></div>`;
+    const line = (lbl, val, sub) => `<div class="row-item"><div class="r-left">${lbl}${sub?`<span class="sub">${sub}</span>`:''}</div><div class="r-right num">${val}</div></div>`;
+
+    // مانده کل (همهٔ زمان‌ها) برای سربرگ پروفایل
+    const ALL = this.factoryStatement('0000-01-01', '9999-12-31');
+    const bal = ALL.closingBalance;
+
+    const type = this.factoryType || 'all';
+    const ls = this.listState('factory');
+    let rows = [...S.rows].reverse();                     // جدیدترین بالا
+    if(type !== 'all') rows = rows.filter(r => r.group === type);
+    const limit = this.factoryPrintAll ? rows.length : (ls.n || LIST_PAGE);
+
+    const icons = { withdrawal:'hand-coins', sale:'receipt', opening_cust:'clipboard', purchase:'package', opening_supp:'clipboard', recv:'arrow-left', pay:'arrow-right' };
+    const rowHtml = r => {
+      const out = r.effect > 0;                           // مانده به نفع ما بیشتر می‌شود = پول/جنس از ما رفته
+      const color = out ? 'var(--red)' : 'var(--green)';
+      const click = r.kind === 'purchase' ? ` onclick="App.viewPurchase('${r.id}')" style="cursor:pointer;"` : (r.kind === 'sale' ? ` onclick="App.viewInvoice('${r.id}')" style="cursor:pointer;"` : '');
+      const subs = [r.date];
+      if(r.items) subs.push(r.items);
+      if(r.note) subs.push(r.note);
+      if(r.paidNow > 0.005) subs.push((r.kind==='sale' ? 'دریافت هنگام فروش: ' : 'پرداخت هنگام خرید: ') + fmt(r.paidNow));
+      const who = (r.kind === 'withdrawal' && r.srcRec) ? this.whoLabel(r.srcRec) : '';
+      return `<div class="row-item"${click}><span class="avt ${out?'out':''}">${ic(icons[r.kind]||'receipt',16)}</span>
+        <div class="r-left"><b>${escapeHtml(r.label)}</b><span class="sub">${subs.map(escapeHtml).join(' · ')}</span>${who?`<span class="sub u-opacity-75">${escapeHtml(who)}</span>`:''}
+        <span class="sub num">مانده بعد از این ردیف: ${fmt(Math.abs(r.runBal))} ${r.runBal>0.5?'(کارخانه بدهکار)':(r.runBal<-0.5?'(ما بدهکار)':'(تسویه)')}</span></div>
+        <div class="r-right"><span class="num" style="color:${color}">${fmt(r.gross)}</span><span class="sub">${out?'از ما':'به ما'}</span></div></div>`;
+    };
+    const list = rows.length
+      ? rows.slice(0, limit).map(rowHtml).join('')
+      : `<div class="empty"><span class="ic">${ic('factory',24)}</span><b>در این بازه چیزی ثبت نشده</b>${S.found.customers||S.found.suppliers||t.withdrawals?'':'«برداشت»: در بخش مصارف، برداشت‌کننده را «کارخانه» بنویسید. «خرید»: عمده‌فروشی با نام «کارخانه» بسازید.'}</div>`;
+
+    const crossWarn = Math.abs(S.crossCheck.diff) > 0.5
+      ? `<div class="field-note u-margin-top-6px u-color-var-red">توجه: مانده‌ای که از سوابق می‌آید (${fmt(S.crossCheck.fromLedger)}) با مانده ثبت‌شدهٔ مشتری/عمده‌فروش + برداشت‌ها (${fmt(S.crossCheck.fromStored)}) فرق دارد؛ از تنظیمات بخش «تطبیق حساب‌ها» را ببینید.</div>` : '';
+    const similarWarn = S.similarNames.length
+      ? `<div class="field-note u-margin-top-6px">این نام‌های برداشت‌کننده شبیه «کارخانه» هستند ولی جمع نشده‌اند: ${S.similarNames.map(x=>escapeHtml(x.name)+' ('+x.count+')').join('، ')}</div>` : '';
+    const sideNote = (!S.found.customers || !S.found.suppliers)
+      ? `<div class="field-note u-margin-top-6px">${!S.found.suppliers?'عمده‌فروشی با نام «کارخانه» پیدا نشد (خریدها صفر است). ':''}${!S.found.customers?'مشتری‌ای با نام «کارخانه» پیدا نشد (فروش/افتتاحیهٔ مشتری صفر است).':''}</div>` : '';
+    const usdNote = S.hasUSD ? `<div class="field-note u-margin-top-6px">موردهای دالری با نرخ همان معامله (یا نرخ فعلی دالر) به ${cur} تبدیل شده‌اند.</div>` : '';
+
+    return `
+    <button class="back-btn no-print" onclick="App.navigate('more')">${ic('chevron-right',16)}بازگشت</button>
+    <div id="factory-print">
+    <div class="print-only"><b>${escapeHtml(this.state.settings.businessName||'')}</b> — صورت‌حساب کارخانه<br>بازه: ${start==='0000-01-01'?'ابتدا':start} تا ${end==='9999-12-31'?today:end} · چاپ: ${today}</div>
+    <div class="card">
+      <div class="u-justify-content-space-between u-align-items-center" style="display:flex">
+        <b class="u-font-size-16px" style="display:flex;align-items:center;gap:6px">${ic('factory',18)}حساب کارخانه</b>
+        <span class="badge ${badgeCls(bal)} num">${fmt(Math.abs(bal))} ${cur}</span>
+      </div>
+      <div class="sub u-margin-top-6px">وضعیت کل حساب: <b>${dir(bal)}</b></div>
+      <div class="grid2 u-margin-top-8px no-print">
+        ${S.customerId?`<button class="btn btn-outline u-margin-top-0" onclick="App.openPartyFromSearch('customers','${S.customerId}')">${ic('users',15)}پروفایل مشتری</button>`:''}
+        ${S.supplierId?`<button class="btn btn-outline u-margin-top-0" onclick="App.openPartyFromSearch('suppliers','${S.supplierId}')">${ic('building',15)}پروفایل عمده‌فروش</button>`:''}
+      </div>
+      ${sideNote}${crossWarn}${similarWarn}
+    </div>
+
+    <div class="period-btns no-print">
+      <button class="${period==='all'?'active':''}" onclick="App.setFactoryPeriod('all')">همه</button>
+      <button class="${period==='month'?'active':''}" onclick="App.setFactoryPeriod('month')">این ماه</button>
+      <button class="${period==='last30'?'active':''}" onclick="App.setFactoryPeriod('last30')">۳۰ روز اخیر</button>
+      <button class="${period==='custom'?'active':''}" onclick="App.setFactoryPeriod('custom')">از تاریخ تا تاریخ</button>
+    </div>
+    ${period==='custom'?`
+    <div class="card no-print">
+      <div class="grid2">
+        <div><label>از تاریخ</label><input type="date" value="${start}" onchange="App.factoryStart=this.value; App.listState('factory').n=0; App.render();"></div>
+        <div><label>تا تاریخ</label><input type="date" value="${end}" onchange="App.factoryEnd=this.value; App.listState('factory').n=0; App.render();"></div>
+      </div>
+    </div>`:''}
+
+    <div class="eyebrow"><span>خلاصهٔ حساب — ${label} (${start==='0000-01-01'?'ابتدا':start} تا ${end==='9999-12-31'?today:end})</span></div>
+    <div class="card">
+      ${line('مانده قبل از این بازه', fmt(Math.abs(S.openingBalance))+' <span class="sub">'+dir(S.openingBalance)+'</span>')}
+      <div class="grid2 u-margin-top-8px">
+        ${tile('کارخانه از ما برده', fmt(t.fromUs), 'var(--red)')}
+        ${tile('ما از کارخانه گرفته‌ایم (خرید)', fmt(t.toUs), 'var(--green)')}
+      </div>
+      <div class="grid2 u-margin-top-8px">
+        ${tile('پولی که کارخانه به ما داد', fmt(t.received), 'var(--green)')}
+        ${tile('پولی که ما به کارخانه دادیم', fmt(t.paid), 'var(--red)')}
+      </div>
+      <div class="u-margin-top-8px">
+        ${t.withdrawals>0||S.counts.withdrawal?line('برداشت نقدی کارخانه', fmt(t.withdrawals), S.counts.withdrawal+' مورد'):''}
+        ${t.sales>0||S.counts.sale?line('فروش به حساب کارخانه', fmt(t.sales), S.counts.sale+' فاکتور'):''}
+        ${t.openingCust>0?line('مانده افتتاحیه — کارخانه از ما', fmt(t.openingCust), 'قبل از شروع سیستم'):''}
+        ${t.purchases>0||S.counts.purchase?line('خرید از کارخانه', fmt(t.purchases), S.counts.purchase+' بل'):''}
+        ${t.openingSupp>0?line('مانده افتتاحیه — ما از کارخانه', fmt(t.openingSupp), 'قبل از شروع سیستم'):''}
+      </div>
+      <div class="row-item"><div class="r-left"><b>مانده پایان بازه</b><span class="sub">${dir(S.closingBalance)}</span></div><div class="r-right"><span class="badge ${badgeCls(S.closingBalance)} num">${fmt(Math.abs(S.closingBalance))} ${cur}</span></div></div>
+      <div class="field-note">مانده = مانده قبلی + آنچه کارخانه از ما برده − آنچه از کارخانه گرفته‌ایم − پولی که کارخانه داده + پولی که ما داده‌ایم. برداشت‌های نقدی از بخش «مصارف و برداشت شخصی» (برداشت‌کننده: کارخانه) خوانده می‌شود.</div>
+      ${usdNote}
+    </div>
+
+    <div class="grid2 no-print">
+      <button class="btn btn-outline" onclick="App.exportFactoryExcel()">${ic('sheet',16)}خروجی اکسل</button>
+      <button class="btn btn-outline" onclick="App.printFactory()">${ic('printer',16)}چاپ / PDF</button>
+    </div>
+
+    <div class="eyebrow"><span>دفتر حساب (${rows.length} ردیف)</span></div>
+    <div class="tabbar-sub no-print">
+      <button class="${type==='all'?'active':''}" onclick="App.setFactoryType('all')">همه</button>
+      <button class="${type==='takes'?'active':''}" onclick="App.setFactoryType('takes')">برداشت‌ها</button>
+      <button class="${type==='buys'?'active':''}" onclick="App.setFactoryType('buys')">خریدها</button>
+      <button class="${type==='pays'?'active':''}" onclick="App.setFactoryType('pays')">دریافت/پرداخت</button>
+    </div>
+    <div class="card">${list}</div>
+    <div class="no-print">${moreBtn('factory', Math.min(limit, rows.length), rows.length)}</div>
+    </div>
     `;
   },
 

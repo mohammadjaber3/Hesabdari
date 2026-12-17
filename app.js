@@ -3710,6 +3710,55 @@ const App = {
   setListFilter(key, f){ const ls=this.listState(key); ls.f = f; ls.n = 0; this.render(); },
   moreList(key){ const ls=this.listState(key); ls.n = (ls.n||60) + 60; this.render(); },
   
+  /* ---------- حساب کارخانه (فقط نمایش/خروجی؛ هیچ داده‌ای نوشته نمی‌شود) ---------- */
+  setFactoryPeriod(p){ this.factoryPeriod=p; this.listState('factory').n=0; this.render(); },
+  setFactoryType(t){ this.factoryType=t; this.listState('factory').n=0; this.render(); },
+  printFactory(){
+    // برای چاپ همهٔ ردیف‌ها لازم است، نه فقط صفحهٔ اول فهرست
+    this.factoryPrintAll=true; this.render();
+    const done=()=>{ if(!this.factoryPrintAll) return; this.factoryPrintAll=false; window.removeEventListener('afterprint', done); this.render(); };
+    window.addEventListener('afterprint', done);
+    setTimeout(()=>{ try{ window.print(); } catch(e){ done(); } setTimeout(done, 1500); }, 60);
+  },
+  async exportFactoryExcel(){
+    if(typeof XLSX==='undefined'){
+      this.toast('در حال آماده‌سازی خروجی اکسل...');
+      try{ await loadExternalScript(XLSX_JS_URL); }
+      catch(e){ this.toast('اتصال اینترنت برای دانلود ابزار اکسل لازم است؛ دوباره تلاش کنید.'); return; }
+    }
+    const { start, end } = this.factoryRange();
+    const S = this.factoryStatement(start, end);
+    const t = S.totals;
+    const dirTxt = b => b>0.5 ? 'کارخانه به ما بدهکار است' : (b<-0.5 ? 'ما به کارخانه بدهکاریم' : 'تسویه');
+    const kindTxt = { withdrawal:'برداشت نقدی', sale:'فروش به حساب کارخانه', opening_cust:'افتتاحیه (کارخانه از ما)', purchase:'خرید از کارخانه', opening_supp:'افتتاحیه (ما از کارخانه)', recv:'دریافت از کارخانه', pay:'پرداخت به کارخانه' };
+    const wb = XLSX.utils.book_new();
+    const summary = [
+      { 'شرح':'بازه', 'مبلغ':(start==='0000-01-01'?'ابتدا':start)+' تا '+(end==='9999-12-31'?todayISO():end) },
+      { 'شرح':'مانده قبل از بازه', 'مبلغ':S.openingBalance, 'توضیح':dirTxt(S.openingBalance) },
+      { 'شرح':'برداشت نقدی کارخانه', 'مبلغ':t.withdrawals },
+      { 'شرح':'فروش به حساب کارخانه', 'مبلغ':t.sales },
+      { 'شرح':'افتتاحیه — کارخانه از ما', 'مبلغ':t.openingCust },
+      { 'شرح':'جمع: کارخانه از ما برده', 'مبلغ':t.fromUs },
+      { 'شرح':'خرید از کارخانه', 'مبلغ':t.purchases },
+      { 'شرح':'افتتاحیه — ما از کارخانه', 'مبلغ':t.openingSupp },
+      { 'شرح':'جمع: ما از کارخانه گرفته‌ایم', 'مبلغ':t.toUs },
+      { 'شرح':'پولی که کارخانه به ما داد', 'مبلغ':t.received },
+      { 'شرح':'پولی که ما به کارخانه دادیم', 'مبلغ':t.paid },
+      { 'شرح':'مانده پایان بازه', 'مبلغ':S.closingBalance, 'توضیح':dirTxt(S.closingBalance) }
+    ];
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summary), 'خلاصه');
+    const ledgerRows = S.rows.map(r=>({
+      'تاریخ':r.date, 'نوع':kindTxt[r.kind]||r.kind, 'شرح':r.label, 'اقلام':r.items||'', 'یادداشت':r.note||'',
+      'مبلغ':r.gross, 'پرداخت هنگام معامله':r.paidNow||0, 'اثر روی مانده':r.effect, 'مانده بعد از ردیف':r.runBal
+    }));
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(ledgerRows), 'دفتر حساب');
+    const pick = g => S.rows.filter(r=>r.group===g).map(r=>({ 'تاریخ':r.date, 'نوع':kindTxt[r.kind]||r.kind, 'اقلام':r.items||'', 'یادداشت':r.note||'', 'مبلغ':r.gross }));
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(pick('takes')), 'برداشت‌ها');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(pick('buys')), 'خریدها');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(pick('pays')), 'دریافت و پرداخت');
+    XLSX.writeFile(wb, 'حساب-کارخانه-'+todayISO()+'.xlsx');
+  },
+
   /* ---------- Reports ---------- */
   setPeriod(p){ this.reportPeriod=p; this.render(); },
   /* نمودار روند فروش و سود — SVG داخلی (بدون Chart.js و بدون اینترنت). همزمان با خود صفحه ساخته می‌شود. */

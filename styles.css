@@ -665,14 +665,16 @@ table.inv-table .sub{font-size:var(--fs-xs)}
 }
 
 /* ================= چاپ ================= */
+.print-only{display:none}
 @media print{
   body *{visibility:hidden}
   header.topbar,nav.bottomnav{display:none !important}
-  #invoice-print,#invoice-print *{visibility:visible}
-  #invoice-print{
+  #invoice-print,#invoice-print *,#factory-print,#factory-print *{visibility:visible}
+  #invoice-print,#factory-print{
     position:absolute;top:0;right:0;left:0;width:100%;
     padding:12px;border:none;box-shadow:none;margin:0;
   }
+  .print-only{display:block !important}
   .no-print,.img-viewer-overlay,#toast-root{display:none !important}
   body{padding-bottom:0;background:oklch(100% 0 0)}
   .inv-head .logo{box-shadow:none}

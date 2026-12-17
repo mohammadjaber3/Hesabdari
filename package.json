@@ -4,7 +4,7 @@
   "type": "module",
   "description": "حساب‌داری فروشگاه صانع — PWA (بدون build). این فایل فقط برای اجرای تست‌هاست.",
   "scripts": {
-    "test": "node --check app.js && node --check core.js && node --check ledger.js && node --check units.js && node --check chart.js && node --check sw.js",
+    "test": "node --check app.js && node --check core.js && node --check ledger.js && node --check factory.js && node --check views.js && node --check units.js && node --check chart.js && node --check sw.js",
     "test:rules": "firebase emulators:exec --only firestore \"node --test tests/rules.test.mjs\""
   },
   "devDependencies": {

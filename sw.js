@@ -23,6 +23,7 @@ const APP_SHELL = [
   './views.js',
   './helpers.js',
   './listtools.js',
+  './factory.js',
   './chart.js',
   './firebase-sdk.js',
   './manifest.json',
